@@ -1,0 +1,38 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack bundle
+        run: |
+          python3 - <<'PY'
+          import re, base64, os
+          t = open('bundle.txt', encoding='utf-8').read()
+          pat = re.compile(r'^=====FILE (\S+?)( b64)?=====\n(.*?)(?=^=====FILE |\Z)', re.S | re.M)
+          for m in pat.finditer(t):
+              p, b, c = m.group(1), m.group(2), m.group(3)
+              os.makedirs(os.path.dirname(p) or '.', exist_ok=True)
+              if b:
+                  open(p, 'wb').write(base64.b64decode(c))
+              else:
+                  open(p, 'w', encoding='utf-8').write(c)
+              print('unpacked', p)
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+      - run: gradle build --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: realisticdeath
+          path: |
+            build/libs/*.jar
+            !build/libs/*-sources.jar
