@@ -32,7 +32,7 @@ minecraft_version=1.21.1
 yarn_mappings=1.21.1+build.3
 loader_version=0.16.5
 fabric_version=0.102.0+1.21.1
-mod_version=0.1.1
+mod_version=0.1.2
 maven_group=com.realisticdeath
 archives_base_name=realisticdeath
 =====FILE settings.gradle=====
@@ -146,7 +146,7 @@ public class DetailScreen extends Screen {
             rows.add(new Toggle(rx, 0, rw, KEYS[i], c.opts[i], v -> { c.opts[idx] = v; c.level = 5; }));
         }
         rows.add(new Vol(rx, 0, rw, "music", c.musicVol, v -> { c.musicVol = v; c.level = 5; }));
-        rows.add(new Vol(rx, 0, rw, "scream", c.screamVol, v -> { c.screamVol = v; c.level = 5; }));
+        rows.add(new Vol(rx, 0, rw, "screamvol", c.screamVol, v -> { c.screamVol = v; c.level = 5; }));
         for (ClickableWidget w : rows) addSelectableChild(w);
 
         addDrawableChild(new FlatButton(width / 2 - 60, height - 28, 120, 20, Text.translatable("realisticdeath.done"), b -> close()));
@@ -365,6 +365,7 @@ import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.client.gui.screen.DeathScreen;
 import net.minecraft.client.gui.screen.TitleScreen;
 import net.minecraft.client.gui.screen.option.OptionsScreen;
+import net.minecraft.client.gui.screen.option.SoundOptionsScreen;
 import net.minecraft.client.gui.widget.ClickableWidget;
 import net.minecraft.text.Text;
 import net.minecraft.text.TranslatableTextContent;
@@ -394,8 +395,40 @@ public class RdClient implements ClientModInitializer {
                     bw = sounds.getX() + sounds.getWidth() - skin.getX();
                     by = sounds.getY() - 24;
                 }
-                btns.add(new FlatButton(bx, by, bw, 20, Text.translatable("realisticdeath.button"),
-                        b -> client.setScreen(new DetailScreen(screen)), 0xB01818, true));
+                FlatButton mine = null;
+                for (ClickableWidget wd : new java.util.ArrayList<>(btns)) {
+                    if (wd instanceof FlatButton) {
+                        if (mine == null) mine = (FlatButton) wd;
+                        else { try { btns.remove(wd); } catch (Exception ignored) { } }
+                    }
+                }
+                if (mine != null) {
+                    mine.setX(bx);
+                    mine.setY(by);
+                    mine.setWidth(bw);
+                } else {
+                    btns.add(new FlatButton(bx, by, bw, 20, Text.translatable("realisticdeath.button"),
+                            b -> client.setScreen(new DetailScreen(screen)), 0xB01818, true));
+                }
+            }
+            if (screen instanceof SoundOptionsScreen) {
+                List<ClickableWidget> btns = Screens.getButtons(screen);
+                int sw = 150, sx = w / 2 - 100 - 6 - sw, sy = h - 27;
+                if (sx < 4) { sx = 6; sy = 6; }
+                DetailScreen.Vol mine = null;
+                for (ClickableWidget wd : new java.util.ArrayList<>(btns)) {
+                    if (wd instanceof DetailScreen.Vol) {
+                        if (mine == null) mine = (DetailScreen.Vol) wd;
+                        else { try { btns.remove(wd); } catch (Exception ignored) { } }
+                    }
+                }
+                if (mine != null) {
+                    mine.setX(sx);
+                    mine.setY(sy);
+                } else {
+                    btns.add(new DetailScreen.Vol(sx, sy, sw, "modvol", RdConfig.I.modVol, v -> RdConfig.I.modVol = v));
+                    ScreenEvents.remove(screen).register(s -> RdConfig.save());
+                }
             }
         });
 
@@ -434,6 +467,7 @@ public class RdConfig {
     public boolean[] opts = new boolean[9];
     public int musicVol = 50;
     public int screamVol = 0;
+    public int modVol = 100; // master volume of the mod (sound settings slider)
 
     public void applyLevel(int l) {
         level = l;
@@ -461,6 +495,7 @@ public class RdConfig {
 =====FILE src/main/java/com/realisticdeath/RdDeathScreen.java=====
 package com.realisticdeath;
 
+import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.MessageScreen;
 import net.minecraft.client.gui.screen.Screen;
@@ -492,6 +527,12 @@ public class RdDeathScreen extends Screen {
 
         @Override
         public void tick() {
+            MinecraftClient mc = MinecraftClient.getInstance();
+            if (!(mc.currentScreen instanceof RdDeathScreen)) {
+                volume = 0.001f;
+                mc.getSoundManager().stop(this); // screen is gone: never leave the music playing
+                return;
+            }
             t++;
             volume = Math.max(0.001f, Math.min(target, t * target / 80f)); // fade in ~4 s
         }
@@ -501,13 +542,27 @@ public class RdDeathScreen extends Screen {
     final boolean hardcore;
     long t0 = System.currentTimeMillis();
     boolean started = false;
+    boolean handedOver = false;
     DeathMusic music;
     FlatButton b1, b2;
 
     public RdDeathScreen(Text cause, boolean hardcore) {
+        this(cause, hardcore, null);
+    }
+
+    /** prev: a death screen that is already open; we take over its timer and music (no restart, no double music). */
+    public RdDeathScreen(Text cause, boolean hardcore, RdDeathScreen prev) {
         super(Text.translatable("realisticdeath.died"));
-        this.cause = cause == null ? Text.empty() : cause;
+        Text c = cause == null ? Text.empty() : cause;
+        if (c.getString().isEmpty() && prev != null) c = prev.cause;
+        this.cause = c;
         this.hardcore = hardcore;
+        if (prev != null) {
+            this.t0 = prev.t0;
+            this.music = prev.music;
+            this.started = true;
+            prev.handedOver = true;
+        }
     }
 
     @Override
@@ -515,10 +570,10 @@ public class RdDeathScreen extends Screen {
         if (!started) {
             started = true;
             client.getSoundManager().stopAll();
-            if (RdConfig.I.musicVol > 0) {
+            float vol = RdConfig.I.musicVol / 100f * RdConfig.I.modVol / 100f;
+            if (vol > 0) {
                 int n = 1 + new java.util.Random().nextInt(3);
-                music = new DeathMusic(SoundEvent.of(Identifier.of("realisticdeath", "death_music_" + n)),
-                        RdConfig.I.musicVol / 100f);
+                music = new DeathMusic(SoundEvent.of(Identifier.of("realisticdeath", "death_music_" + n)), vol);
                 client.getSoundManager().play(music);
             }
         }
@@ -543,7 +598,12 @@ public class RdDeathScreen extends Screen {
     }
 
     void stopMusic() {
-        if (music != null) client.getSoundManager().stop(music);
+        if (music != null && client != null) client.getSoundManager().stop(music);
+    }
+
+    @Override
+    public void removed() {
+        if (!handedOver) stopMusic();
     }
 
     @Override
@@ -776,15 +836,19 @@ import net.minecraft.client.gui.screen.Screen;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
+import org.spongepowered.asm.mixin.Shadow;
 
 @Mixin(MinecraftClient.class)
 public class MinecraftClientMixin {
+    @Shadow public Screen currentScreen;
+
     /** Swap the vanilla death screen for ours the moment it is opened (no flash). */
     @ModifyVariable(method = "setScreen", at = @At("HEAD"), argsOnly = true, require = 0)
     private Screen rd_replaceDeathScreen(Screen screen) {
         if (screen instanceof DeathScreen ds) {
             DeathScreenAccessor acc = (DeathScreenAccessor) (Object) ds;
-            return new RdDeathScreen(acc.rd_message(), acc.rd_hardcore());
+            RdDeathScreen prev = currentScreen instanceof RdDeathScreen p ? p : null;
+            return new RdDeathScreen(acc.rd_message(), acc.rd_hardcore(), prev);
         }
         return screen;
     }
@@ -795,8 +859,8 @@ public class MinecraftClientMixin {
   "id": "realisticdeath",
   "version": "${version}",
   "name": "Realistic Death",
-  "description": "Realistic death screen, blood and gore levels. / Реалистичная смерть.",
-  "authors": ["Timofey"],
+  "description": "Realistic death screen, blood and gore levels. Author: Till555. / Реалистичная смерть. Автор: Till555.",
+  "authors": ["Till555"],
   "license": "All-Rights-Reserved",
   "environment": "client",
   "entrypoints": { "client": ["com.realisticdeath.RdClient"] },
@@ -873,12 +937,14 @@ public class MinecraftClientMixin {
   "realisticdeath.opt.bblood": "Blood on blocks",
   "realisticdeath.opt.mblood": "Blood on mobs and players",
   "realisticdeath.opt.flow": "Spreading and drying",
-  "realisticdeath.opt.scream": "Screams: %s",
+  "realisticdeath.opt.scream": "Screams",
+  "realisticdeath.opt.screamvol": "Scream volume: %s",
   "realisticdeath.opt.words": "Words when dying",
   "realisticdeath.opt.swear": "Swearing",
   "realisticdeath.opt.gore": "Torn-off body parts",
   "realisticdeath.opt.secret": "Secret animations",
-  "realisticdeath.opt.music": "Death music: %s"
+  "realisticdeath.opt.music": "Death music: %s",
+  "realisticdeath.opt.modvol": "Realistic Death: %s"
 }
 =====FILE src/main/resources/assets/realisticdeath/lang/ru_ru.json=====
 {
@@ -931,12 +997,14 @@ public class MinecraftClientMixin {
   "realisticdeath.opt.bblood": "Кровь на блоках",
   "realisticdeath.opt.mblood": "Кровь на мобах и игроках",
   "realisticdeath.opt.flow": "Растекание и засыхание",
-  "realisticdeath.opt.scream": "Крики: %s",
+  "realisticdeath.opt.scream": "Крики",
+  "realisticdeath.opt.screamvol": "Громкость криков: %s",
   "realisticdeath.opt.words": "Слова при смерти",
   "realisticdeath.opt.swear": "Маты",
   "realisticdeath.opt.gore": "Оторванные части тела",
   "realisticdeath.opt.secret": "Секретные анимации",
-  "realisticdeath.opt.music": "Музыка смерти: %s"
+  "realisticdeath.opt.music": "Музыка смерти: %s",
+  "realisticdeath.opt.modvol": "Realistic Death: %s"
 }
 =====FILE src/main/resources/assets/realisticdeath/sounds/death1.ogg b64=====
 T2dnUwACAAAAAAAAAADnxD76AAAAAA9ZATwBHgF2b3JiaXMAAAAAAQB9AAAAAAAAAPoAAAAAAAC4
